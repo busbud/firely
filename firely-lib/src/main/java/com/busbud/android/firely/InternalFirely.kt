@@ -36,6 +36,7 @@ import com.google.firebase.remoteconfig.ConfigUpdateListenerRegistration
 import com.google.firebase.remoteconfig.FirebaseRemoteConfig
 import com.google.firebase.remoteconfig.FirebaseRemoteConfigSettings
 import com.google.firebase.remoteconfig.remoteConfig
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 
 
@@ -50,7 +51,9 @@ class InternalFirely(
 ) {
 
     private val firebaseRemoteConfig: FirebaseRemoteConfig
-    private val allPropsWithCurrentValue = mutableMapOf<String, String>()
+    @Volatile
+    private var allPropsWithCurrentValue: Map<String, String> = emptyMap()
+    private val valuesUpdatedListeners = CopyOnWriteArraySet<OnValuesUpdatedListener>()
     private val prefs: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
     private var debugMode = false
 
@@ -97,10 +100,12 @@ class InternalFirely(
         })
 
 
+        // Defaults are applied asynchronously: reading values before they land would return empty strings
         config.allValues()
             .associate { it.key to it.default }
             .also { defaults ->
                 firebaseRemoteConfig.setDefaultsAsync(defaults)
+                    .addOnCompleteListener { updateAllTrackingPropertiesAndNotify() }
             }
 
         // Init tracking properties from FirebaseRemoteConfig for tracking
@@ -178,20 +183,42 @@ class InternalFirely(
             Log.d(LOG_TAG, "Fetch Activated")
         }
         firebaseRemoteConfig.activate()
-        updateAllTrackingProperties()
+            .addOnCompleteListener { task ->
+                // activate() resolves to false when nothing new was fetched, which happens on most resumes
+                if (task.isSuccessful && task.result == true) {
+                    updateAllTrackingPropertiesAndNotify()
+                } else {
+                    updateAllTrackingProperties()
+                }
+            }
+    }
+
+    /**
+     * Registers a listener notified on the main thread with all current values once the defaults are
+     * applied and every time newly fetched values are activated. Returns a function that unregisters it.
+     */
+    fun addOnValuesUpdatedListener(listener: OnValuesUpdatedListener): () -> Unit {
+        valuesUpdatedListeners += listener
+        return { valuesUpdatedListeners -= listener }
     }
 
     fun addConfigUpdateListener(configUpdateListener: ConfigUpdateListener): ConfigUpdateListenerRegistration {
         return firebaseRemoteConfig.addOnConfigUpdateListener(configUpdateListener)
     }
 
-    private fun updateAllTrackingProperties() {
-        allPropsWithCurrentValue.clear()
+    private fun updateAllTrackingPropertiesAndNotify() {
+        updateAllTrackingProperties()
+        val values = allPropsWithCurrentValue
+        valuesUpdatedListeners.forEach { it.onValuesUpdated(values) }
+    }
 
-        config.allValues().associate { value ->
+    private fun updateAllTrackingProperties() {
+        allPropsWithCurrentValue = config.allValues().associate { value ->
             value.key to firebaseRemoteConfig.getString(value.key)
-        }.also {
-            allPropsWithCurrentValue.putAll(it)
         }
     }
+}
+
+fun interface OnValuesUpdatedListener {
+    fun onValuesUpdated(values: Map<String, String>)
 }

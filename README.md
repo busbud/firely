@@ -181,6 +181,16 @@ InternalFirely.allPropsWithCurrentValue
 And this property is updated each time we send an event and merged into the property list. Therefore we
 can track the configuration changes over time.
 
+To push values to an analytics tool as soon as they are known, register a listener. It is called on
+the main thread with all current values once the defaults are applied and whenever an activation
+changes them:
+
+```kotlin
+val unregister = Firely.getFirelyInternalConfig().addOnValuesUpdatedListener { values ->
+    analytics.setUserProperties(values)
+}
+```
+
 ## Use in the project
 
 Load the correct version of the plugin on your top-level build.gradle file:
