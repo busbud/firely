@@ -20,6 +20,9 @@ commands:
           name: << parameters.desc >>
           command: >
             ./gradlew -PdisablePreDex -PciBuild=true
+            --max-workers=2
+            -Pkotlin.compiler.execution.strategy=in-process
+            "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m"
             << parameters.cmd >>
           no_output_timeout: 30m
           environment:

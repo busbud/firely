@@ -36,6 +36,7 @@ import com.google.firebase.remoteconfig.ConfigUpdateListenerRegistration
 import com.google.firebase.remoteconfig.FirebaseRemoteConfig
 import com.google.firebase.remoteconfig.FirebaseRemoteConfigSettings
 import com.google.firebase.remoteconfig.remoteConfig
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 
 
@@ -50,7 +51,10 @@ class InternalFirely(
 ) {
 
     private val firebaseRemoteConfig: FirebaseRemoteConfig
-    private val allPropsWithCurrentValue = mutableMapOf<String, String>()
+    @Volatile
+    private var allPropsWithCurrentValue: Map<String, String> = emptyMap()
+    private val valuesUpdatedListeners = CopyOnWriteArraySet<OnValuesUpdatedListener>()
+    private val valuesUpdatedLock = Any()
     private val prefs: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
     private var debugMode = false
 
@@ -97,10 +101,12 @@ class InternalFirely(
         })
 
 
+        // Defaults are applied asynchronously: reading values before they land would return empty strings
         config.allValues()
             .associate { it.key to it.default }
             .also { defaults ->
                 firebaseRemoteConfig.setDefaultsAsync(defaults)
+                    .addOnCompleteListener { updateAllTrackingPropertiesAndNotify() }
             }
 
         // Init tracking properties from FirebaseRemoteConfig for tracking
@@ -178,20 +184,48 @@ class InternalFirely(
             Log.d(LOG_TAG, "Fetch Activated")
         }
         firebaseRemoteConfig.activate()
-        updateAllTrackingProperties()
+            .addOnCompleteListener { updateAllTrackingPropertiesAndNotify() }
+    }
+
+    /**
+     * Registers a listener and calls it right away, on the calling thread, with the current values.
+     * It is then called on the main thread with all values whenever they change, once the defaults
+     * are applied or newly fetched values are activated. Returns a function that unregisters it.
+     *
+     * Listeners must not throw: an exception skips the remaining listeners and crashes the app.
+     */
+    fun addOnValuesUpdatedListener(listener: OnValuesUpdatedListener): () -> Unit {
+        // Shares the notify lock so an update cannot slip between registering and the first call
+        synchronized(valuesUpdatedLock) {
+            valuesUpdatedListeners += listener
+            listener.onValuesUpdated(allPropsWithCurrentValue)
+        }
+        return { valuesUpdatedListeners -= listener }
     }
 
     fun addConfigUpdateListener(configUpdateListener: ConfigUpdateListener): ConfigUpdateListenerRegistration {
         return firebaseRemoteConfig.addOnConfigUpdateListener(configUpdateListener)
     }
 
-    private fun updateAllTrackingProperties() {
-        allPropsWithCurrentValue.clear()
-
-        config.allValues().associate { value ->
-            value.key to firebaseRemoteConfig.getString(value.key)
-        }.also {
-            allPropsWithCurrentValue.putAll(it)
+    private fun updateAllTrackingPropertiesAndNotify() {
+        synchronized(valuesUpdatedLock) {
+            val previous = allPropsWithCurrentValue
+            updateAllTrackingProperties()
+            val values = allPropsWithCurrentValue
+            // activate() also succeeds when the newly fetched config holds the same values
+            if (values != previous) {
+                valuesUpdatedListeners.forEach { it.onValuesUpdated(values) }
+            }
         }
     }
+
+    private fun updateAllTrackingProperties() {
+        allPropsWithCurrentValue = config.allValues().associate { value ->
+            value.key to firebaseRemoteConfig.getString(value.key)
+        }
+    }
+}
+
+fun interface OnValuesUpdatedListener {
+    fun onValuesUpdated(values: Map<String, String>)
 }
