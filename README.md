@@ -181,9 +181,10 @@ InternalFirely.allPropsWithCurrentValue
 And this property is updated each time we send an event and merged into the property list. Therefore we
 can track the configuration changes over time.
 
-To push values to an analytics tool as soon as they are known, register a listener. It is called on
-the main thread with all current values once the defaults are applied and whenever an activation
-changes them:
+To push values to an analytics tool as soon as they are known, register a listener. It is called
+right away, on the registering thread, with the current values, then on the main thread with all
+values whenever they change (defaults applied or newly fetched values activated). Listeners must not
+throw:
 
 ```kotlin
 val unregister = Firely.getFirelyInternalConfig().addOnValuesUpdatedListener { values ->

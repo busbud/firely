@@ -54,6 +54,7 @@ class InternalFirely(
     @Volatile
     private var allPropsWithCurrentValue: Map<String, String> = emptyMap()
     private val valuesUpdatedListeners = CopyOnWriteArraySet<OnValuesUpdatedListener>()
+    private val valuesUpdatedLock = Any()
     private val prefs: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
     private var debugMode = false
 
@@ -183,22 +184,22 @@ class InternalFirely(
             Log.d(LOG_TAG, "Fetch Activated")
         }
         firebaseRemoteConfig.activate()
-            .addOnCompleteListener { task ->
-                // activate() resolves to false when nothing new was fetched, which happens on most resumes
-                if (task.isSuccessful && task.result == true) {
-                    updateAllTrackingPropertiesAndNotify()
-                } else {
-                    updateAllTrackingProperties()
-                }
-            }
+            .addOnCompleteListener { updateAllTrackingPropertiesAndNotify() }
     }
 
     /**
-     * Registers a listener notified on the main thread with all current values once the defaults are
-     * applied and every time newly fetched values are activated. Returns a function that unregisters it.
+     * Registers a listener and calls it right away, on the calling thread, with the current values.
+     * It is then called on the main thread with all values whenever they change, once the defaults
+     * are applied or newly fetched values are activated. Returns a function that unregisters it.
+     *
+     * Listeners must not throw: an exception skips the remaining listeners and crashes the app.
      */
     fun addOnValuesUpdatedListener(listener: OnValuesUpdatedListener): () -> Unit {
-        valuesUpdatedListeners += listener
+        // Shares the notify lock so an update cannot slip between registering and the first call
+        synchronized(valuesUpdatedLock) {
+            valuesUpdatedListeners += listener
+            listener.onValuesUpdated(allPropsWithCurrentValue)
+        }
         return { valuesUpdatedListeners -= listener }
     }
 
@@ -207,9 +208,15 @@ class InternalFirely(
     }
 
     private fun updateAllTrackingPropertiesAndNotify() {
-        updateAllTrackingProperties()
-        val values = allPropsWithCurrentValue
-        valuesUpdatedListeners.forEach { it.onValuesUpdated(values) }
+        synchronized(valuesUpdatedLock) {
+            val previous = allPropsWithCurrentValue
+            updateAllTrackingProperties()
+            val values = allPropsWithCurrentValue
+            // activate() also succeeds when the newly fetched config holds the same values
+            if (values != previous) {
+                valuesUpdatedListeners.forEach { it.onValuesUpdated(values) }
+            }
+        }
     }
 
     private fun updateAllTrackingProperties() {
